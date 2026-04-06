@@ -1,0 +1,90 @@
+# =============================================================================
+# FileAddedToFolder - Power Automate Desktop (Robin)
+# =============================================================================
+# Migrated from: UiPathSamples/FileAddedToFolder
+#
+# Monitors a folder for new files and moves them to a "Processed" subfolder
+# once they have been handled. Duplicate file names are resolved by appending
+# a numeric suffix (e.g., report(1).pdf).
+#
+# The operator is prompted after each polling cycle to decide whether to
+# continue monitoring or stop the flow.
+# =============================================================================
+
+# -------------------------------------------------------------------------
+# CONFIGURATION
+# -------------------------------------------------------------------------
+# Resolve the current user's Documents folder and build paths.
+Folder.GetSpecialFolder SpecialFolder: Folder.SpecialFolder.Personal SpecialFolderPath=> DocumentsFolder
+SET FolderToMonitor TO $'''%DocumentsFolder%\Monitor'''
+SET ProcessedFilesFolder TO $'''%FolderToMonitor%\Processed'''
+
+# Polling interval in seconds (UiPath original used a 1-minute event trigger
+# with a FileChangeTrigger; PAD does not have an equivalent event-driven file
+# watcher in Robin, so we poll instead).
+SET PollIntervalSeconds TO 5
+
+# -------------------------------------------------------------------------
+# INITIALIZATION - create directories if they do not already exist
+# -------------------------------------------------------------------------
+IF (Folder.IfFolderExists.DoesNotExist Path: FolderToMonitor) THEN
+    Folder.Create FolderPath: FolderToMonitor CreatedFolder=> FolderToMonitor
+END
+IF (Folder.IfFolderExists.DoesNotExist Path: ProcessedFilesFolder) THEN
+    Folder.Create FolderPath: ProcessedFilesFolder CreatedFolder=> ProcessedFilesFolder
+END
+
+SET ShouldContinue TO $'''True'''
+
+# -------------------------------------------------------------------------
+# MAIN MONITORING LOOP
+# -------------------------------------------------------------------------
+LABEL MonitorLoop
+
+    IF ShouldContinue <> $'''True''' THEN
+        GOTO EndFlow
+    END
+
+    # --- Wait for files to appear (polling) ------------------------------
+    Folder.GetFiles Folder: FolderToMonitor FileFilter: $'''*''' IncludeSubfolders: False Files=> FilesFound
+
+    IF FilesFound.Count = 0 THEN
+        # No files yet - wait and poll again without prompting
+        WAIT PollIntervalSeconds
+        GOTO MonitorLoop
+    END
+
+    # --- Process each discovered file ------------------------------------
+    LOOP FOREACH CurrentFile IN FilesFound
+
+        # Extract name parts for duplicate-resolution logic
+        File.GetPathPart File: CurrentFile RootPath=> FileRoot Directory=> FileDir FileName=> FullFileName FileNameNoExtension=> BaseName Extension=> FileExtension
+
+        # Build proposed destination path
+        SET ProposedDestination TO $'''%ProcessedFilesFolder%\%FullFileName%'''
+        SET CopyCount TO 1
+
+        # Resolve duplicate names: append (1), (2), ... until unique
+        LOOP WHILE (File.IfFileExists.Exists File: ProposedDestination) = $'''True'''
+            SET ProposedDestination TO $'''%ProcessedFilesFolder%\%BaseName%(%CopyCount%)%FileExtension%'''
+            SET CopyCount TO CopyCount + 1
+        END
+
+        # Move the file to the processed folder
+        File.Move Files: CurrentFile Destination: ProposedDestination IfFileExists: File.IfExists.DoNotOverwrite
+
+        Display.ShowNotificationMessage Message: $'''Processed: %FullFileName%''' Duration: Display.NotificationDuration.Short Title: $'''File Monitor'''
+
+    END
+
+    # --- Ask the operator whether to keep monitoring ---------------------
+    Display.ShowMessageDialog Title: $'''File Monitor''' Message: $'''Keep monitoring for file changes?''' Buttons: Display.Buttons.YesNo DefaultButton: Display.DefaultButton.Button1 IsTopMost: True ButtonPressed=> UserChoice
+
+    IF UserChoice = $'''No''' THEN
+        SET ShouldContinue TO $'''False'''
+    END
+
+    GOTO MonitorLoop
+
+LABEL EndFlow
+# Flow complete
